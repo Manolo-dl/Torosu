@@ -248,7 +248,7 @@ fn build_convert(source: &Source, number: usize, mut tasks: Vec<TrainerTask>, co
         }),
     });
 
-    let audio = rate.as_ref().map(|params| (naming::audio_filename(params), params.clone()));
+    let audio = rate.as_ref().map(|params| (naming::audio_filename(&source.audio, params), params.clone()));
     if let Some((name, _)) = &audio {
         beatmap.audio_file = name.clone();
     }
@@ -562,7 +562,17 @@ impl Drop for TempFile {
 fn collect_assets(folder: &Path, skip: &[&str]) -> Result<Vec<(String, PathBuf)>> {
     let skip: Vec<String> = skip.iter().map(|s| s.replace('\\', "/").to_lowercase()).collect();
 
-    let mut assets: Vec<(String, PathBuf)> = osz::files_in(folder)?
+    let files = osz::files_in(folder)?;
+    // The files by their name without extension, to tell the audio earlier
+    // runs generated from the set's own: one is there only with its source.
+    let stems: Vec<String> = files
+        .iter()
+        .map(|(name, _)| name.to_lowercase())
+        .filter_map(|name| name.rsplit_once('.').map(|(stem, _)| stem.to_string()))
+        .collect();
+    let is_generated_audio = |lower: &str| naming::generated_audio_source(lower).is_some_and(|stem| stems.iter().any(|s| s == stem));
+
+    let mut assets: Vec<(String, PathBuf)> = files
         .into_iter()
         .filter(|(name, _)| {
             let lower = name.to_lowercase();
@@ -570,7 +580,7 @@ fn collect_assets(folder: &Path, skip: &[&str]) -> Result<Vec<(String, PathBuf)>
                 || lower.ends_with(".osb")
                 || lower.ends_with(".osz")
                 || skip.contains(&lower)
-                || naming::is_generated_audio(name)
+                || is_generated_audio(&lower)
                 || naming::is_generated_video(name))
         })
         .collect();
