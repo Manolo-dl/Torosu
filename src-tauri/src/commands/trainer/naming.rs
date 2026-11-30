@@ -202,29 +202,38 @@ pub fn osu_filename(beatmap: &Beatmap) -> String {
     ))
 }
 
-/// `audio 1.3x.ogg`, or `audio 1.3x (pitch raised).ogg` when resampled: each
-/// (rate, pitch) combination gets its own file.
-pub fn audio_filename(params: &RateChangeParams) -> String {
-    let mut name = format!("audio {}", fmt_rate(params.rate));
+/// `audio 1.3x.ogg` for `audio.mp3`, or `audio 1.3x (pitch raised).ogg` when
+/// resampled: each (source audio, rate, pitch) combination gets its own file.
+/// The source's name is in it because the diffs of a set do not always share
+/// their audio (packs): two of them at the same rate would otherwise write the
+/// same file, and the second would replace the song of the first.
+pub fn audio_filename(original: &str, params: &RateChangeParams) -> String {
+    let original = original.replace('\\', "/");
+    let (dir, file) = original.rsplit_once('/').map_or(("", original.as_str()), |(d, f)| (d, f));
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+
+    let mut name = format!("{} {}", stem, fmt_rate(params.rate));
     if let Some(tag) = pitch_tag(params) {
         name.push_str(&format!(" ({})", tag));
     }
     name.push_str(".ogg");
-    name
+    let name = sanitize_filename(&name);
+    if dir.is_empty() { name } else { format!("{}/{}", dir, name) }
 }
 
-/// Whether `name` is an audio file written by an earlier run (see
-/// [`audio_filename`]), so it is not copied again into a new set.
-pub fn is_generated_audio(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix("audio ").and_then(|r| r.strip_suffix(".ogg")) else {
-        return false;
-    };
-    let rate = rest
+/// The source audio `name` would come from if an earlier run wrote it (see
+/// [`audio_filename`]), without extension: `audio` for `audio 1.3x.ogg`.
+/// Only a guess from the name: a set's own file can look the same, so
+/// it counts as generated when the set also has that source.
+pub fn generated_audio_source(name: &str) -> Option<&str> {
+    let rest = name.strip_suffix(".ogg")?;
+    let rest = rest
         .strip_suffix(" (pitch raised)")
         .or_else(|| rest.strip_suffix(" (pitch lowered)"))
         .unwrap_or(rest);
-
-    rate.strip_suffix('x').is_some_and(|r| r.parse::<f64>().is_ok())
+    let (stem, rate) = rest.rsplit_once(' ')?;
+    let rate = rate.strip_suffix('x')?;
+    (!stem.is_empty() && rate.parse::<f64>().is_ok()).then_some(stem)
 }
 
 /// Containers the video is re-encoded into (as H.264). Others, like .mpg,
@@ -394,19 +403,32 @@ mod tests {
         let ap = RateChangeParams { rate: 1.3, adjust_pitch: true, scale_storyboard: false, scale_video: false };
         let up = RateChangeParams { rate: 1.3, adjust_pitch: false, scale_storyboard: false, scale_video: false };
         let down = RateChangeParams { rate: 0.8, adjust_pitch: false, scale_storyboard: false, scale_video: false };
-        assert_eq!(audio_filename(&ap), "audio 1.3x.ogg");
-        assert_eq!(audio_filename(&up), "audio 1.3x (pitch raised).ogg");
-        assert_eq!(audio_filename(&down), "audio 0.8x (pitch lowered).ogg");
+        assert_eq!(audio_filename("audio.mp3", &ap), "audio 1.3x.ogg");
+        assert_eq!(audio_filename("audio.mp3", &up), "audio 1.3x (pitch raised).ogg");
+        assert_eq!(audio_filename("audio.ogg", &down), "audio 0.8x (pitch lowered).ogg");
+    }
+
+    #[test]
+    fn audio_name_depends_on_the_source() {
+        // The diffs of a pack, each with its own song, at the same rate.
+        let p = RateChangeParams { rate: 1.1, adjust_pitch: true, scale_storyboard: false, scale_video: false };
+        assert_eq!(audio_filename("She's Haunting Me.mp3", &p), "She's Haunting Me 1.1x.ogg");
+        assert_eq!(audio_filename("other song.ogg", &p), "other song 1.1x.ogg");
+        assert_eq!(audio_filename("songs\\a.mp3", &p), "songs/a 1.1x.ogg");
+        assert_eq!(audio_filename("noext", &p), "noext 1.1x.ogg");
     }
 
     #[test]
     fn recognizes_generated_audio() {
-        assert!(is_generated_audio("audio 1.5x (pitch raised).ogg"));
-        assert!(is_generated_audio("audio 0.8x (pitch lowered).ogg"));
-        assert!(is_generated_audio("audio 1.25x.ogg"));
-        assert!(!is_generated_audio("audio.mp3"));
-        assert!(!is_generated_audio("audio extra.ogg"));
-        assert!(!is_generated_audio("sb/audio 1.5x.ogg"));
+        assert_eq!(generated_audio_source("audio 1.5x (pitch raised).ogg"), Some("audio"));
+        assert_eq!(generated_audio_source("audio 0.8x (pitch lowered).ogg"), Some("audio"));
+        assert_eq!(generated_audio_source("audio 1.25x.ogg"), Some("audio"));
+        assert_eq!(generated_audio_source("my song 1.1x.ogg"), Some("my song"));
+        assert_eq!(generated_audio_source("songs/a 1.1x.ogg"), Some("songs/a"));
+        assert_eq!(generated_audio_source("audio.mp3"), None);
+        assert_eq!(generated_audio_source("audio extra.ogg"), None);
+        assert_eq!(generated_audio_source("audio 1.5x.mp3"), None);
+        assert_eq!(generated_audio_source(" 1.5x.ogg"), None);
     }
 
     #[test]
